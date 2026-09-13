@@ -45,6 +45,7 @@ class SparkK8sOperator(BaseOperator):
         "spark_version",
         "driver_memory",
         "executor_memory",
+        "executor_memory_limit",
         "spark_conf",
         "labels",
         "env",
@@ -69,6 +70,7 @@ class SparkK8sOperator(BaseOperator):
         executor_cores: int = 1,
         executor_cores_request: str = "400m",
         executor_memory: str = "512m",
+        executor_memory_limit: str | None = None,
         executor_instances: int = 2,
         service_account: str = "spark",
         # Security context — défauts historiques ; surchargeables.
@@ -117,6 +119,7 @@ class SparkK8sOperator(BaseOperator):
         self.driver_memory = driver_memory
         self.executor_cores = executor_cores
         self.executor_memory = executor_memory
+        self.executor_memory_limit = executor_memory_limit
         self.executor_cores_request = executor_cores_request
         self.executor_instances = executor_instances
         self.service_account = service_account
@@ -304,6 +307,8 @@ class SparkK8sOperator(BaseOperator):
             },
         }
 
+        if self.executor_memory_limit:
+            spec["spec"]["executor"]["memoryLimit"] = self.executor_memory_limit
         if volumes_list:
             spec["spec"]["volumes"] = volumes_list
         if self.jars:
@@ -328,9 +333,10 @@ class SparkK8sOperator(BaseOperator):
             self.log.info("SparkApplication supprimée.")
         except client.exceptions.ApiException as exc:
             if exc.status != 404:
-                self.log.warning("Erreur suppression SparkApplication : %s", exc)
+                # Tentative unique (pas de retry ici) : échec visible en error.
+                self.log.error("Erreur suppression SparkApplication : %s", exc)
         except Exception as exc:
-            self.log.warning("Erreur suppression SparkApplication : %s", exc)
+            self.log.error("Erreur suppression SparkApplication : %s", exc)
 
     def _force_kill_pods(self) -> None:
         if self._force_killed or self._core_api is None:
@@ -352,7 +358,8 @@ class SparkK8sOperator(BaseOperator):
                 except client.exceptions.ApiException:
                     pass
         except Exception as exc:
-            self.log.warning("Force-kill pods échoué : %s", exc)
+            # Tentative unique (pas de retry ici) : échec visible en error.
+            self.log.error("Force-kill pods échoué : %s", exc)
 
     def _wait_app_deleted(self) -> None:
         deadline = time.time() + self.timeout_cleanup
@@ -384,13 +391,13 @@ class SparkK8sOperator(BaseOperator):
             )
 
         try:
-            k8s_call_with_retry(_create, log=self.log)
+            k8s_call_with_retry(_create, max_retries=self.api_error_retries, log=self.log)
         except client.exceptions.ApiException as exc:
             if exc.status == 409:
                 self.log.warning("'%s' existe déjà — suppression et re-soumission...", self.name)
                 self._delete_spark_app()
                 self._wait_app_deleted()
-                k8s_call_with_retry(_create, log=self.log)
+                k8s_call_with_retry(_create, max_retries=self.api_error_retries, log=self.log)
             elif exc.status == 403:
                 raise RuntimeError(
                     f"RBAC insuffisant pour créer une SparkApplication "
@@ -527,6 +534,7 @@ class SparkK8sOperator(BaseOperator):
             time.sleep(self.poll_interval)
 
         self.log.info("--- Début logs driver Spark ---")
+        log_deadline = started + self.timeout_job
         try:
             logs = self._core_api.read_namespaced_pod_log(
                 driver_pod_name,
@@ -536,6 +544,16 @@ class SparkK8sOperator(BaseOperator):
                 container="spark-kubernetes-driver",
             )
             for line in logs.stream():
+                # Un driver qui continue de logguer indéfiniment ne doit pas empêcher
+                # l'application du timeout : la boucle de polling qui suit gère
+                # delete + force-kill dès qu'elle constate le dépassement.
+                if time.time() > log_deadline:
+                    self.log.warning(
+                        "Timeout job (%ss) atteint pendant le streaming des logs — "
+                        "arrêt de la lecture, passage en contrôle du timeout.",
+                        self.timeout_job,
+                    )
+                    break
                 decoded = line.decode("utf-8").rstrip()
                 if any(fragment in decoded for fragment in _NOISY_LOG_FRAGMENTS):
                     self.log.debug(decoded)

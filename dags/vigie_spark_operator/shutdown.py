@@ -77,6 +77,7 @@ def resource_summary(spec: dict[str, Any]) -> dict[str, Any]:
             "cores": executor.get("cores"),
             "coreRequest": executor.get("coreRequest"),
             "memory": executor.get("memory"),
+            "memoryLimit": executor.get("memoryLimit"),
         },
         "labels": {
             "metadata": (spec.get("metadata") or {}).get("labels") or {},
