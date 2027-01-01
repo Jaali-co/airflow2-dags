@@ -9,7 +9,7 @@ with DAG(
     start_date=datetime(2024, 1, 1),
     schedule=None,
     catchup=False,
-    tags=["example", "celery", "echo", "airflow2"],
+    tags=["example", "celery", "echo", "airflow2", "vigie-priority"],
 ) as dag:
     echo = BashOperator(
         task_id="echo_hello",

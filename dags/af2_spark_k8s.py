@@ -10,7 +10,7 @@ with DAG(
     start_date=datetime(2024, 1, 1),
     schedule=None,
     catchup=False,
-    tags=["example", "spark", "airflow2"],
+    tags=["example", "spark", "airflow2", "vigie-priority"],
 ) as dag:
     SparkK8sOperator(
         task_id="spark_pi",
